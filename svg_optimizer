@@ -1,0 +1,199 @@
+#!/bin/bash
+# SVG Optimizer (Interactive Version)
+# Embeds configuration and logic for safe Web/Flutter SVG optimization.
+# Features interactive mode selection for overwrite vs. suffixed copies.
+
+set -euo pipefail
+
+# --- Embedded SVGO Configuration ---
+# This configuration ensures safe optimization for Web and Flutter.
+CONFIG_CONTENT=$(cat <<'EOF'
+// SVGO Configuration for Safe Web & Flutter Assets
+module.exports = {
+  multipass: true, 
+  plugins: [
+    {
+      name: 'preset-default',
+      params: {
+        overrides: {
+          // Customize floating point precision for shape fidelity
+          cleanupNumericValues: {
+            floatPrecision: 3,
+          },
+          convertPathData: {
+            floatPrecision: 3,
+            transformPrecision: 5,
+            makeArcs: false, 
+          },
+        },
+      },
+    },
+    // Explicitly add removeDimensions (force responsive sizing)
+    'removeDimensions', 
+    
+    // Sort attributes for compression
+    'sortAttrs',
+    
+    // Remove specific attributes (metadata, design tool artifacts)
+    {
+      name: 'removeAttrs',
+      params: {
+        attrs: ['data-name', 'data-.*'],
+      },
+    },
+  ],
+};
+EOF
+)
+
+# --- Runtime Setup ---
+# Create a temporary config file
+TEMP_CONFIG=$(mktemp /tmp/svgo.config.XXXXXX.js)
+
+# Cleanup trap: Always remove temp file on exit (success or failure)
+trap 'rm -f "$TEMP_CONFIG"' EXIT
+
+# Write config to temp file
+echo "$CONFIG_CONTENT" > "$TEMP_CONFIG"
+
+# --- Functions ---
+
+# Function to check dependencies with helpful guidance
+check_deps() {
+    local missing_deps=0
+
+    # 1. Check for Node.js
+    if ! command -v node &> /dev/null; then
+        echo "❌ Error: Node.js is not installed."
+        echo "   Node.js is the runtime required to run this tool."
+        echo ""
+        echo "   👉 How to install:"
+        echo "      - Ubuntu/Debian: sudo apt install nodejs npm"
+        echo "      - macOS (Homebrew): brew install node"
+        echo "      - Windows: Download from https://nodejs.org/"
+        echo ""
+        missing_deps=1
+    fi
+
+    # 2. Check for NPM
+    if [ $missing_deps -eq 0 ] && ! command -v npm &> /dev/null; then
+        echo "❌ Error: npm (Node Package Manager) is not installed."
+        echo "   It is usually included with Node.js, but seems missing."
+        echo ""
+        echo "   👉 How to install:"
+        echo "      - Ubuntu/Debian: sudo apt install npm"
+        echo ""
+        missing_deps=1
+    fi
+
+    # 3. Check for SVGO
+    if [ $missing_deps -eq 0 ] && ! command -v svgo &> /dev/null; then
+        echo "❌ Error: 'svgo' (SVG Optimizer) is not installed."
+        echo "   This is the specific tool used to clean the SVG files."
+        echo ""
+        echo "   👉 How to install:"
+        echo "      Run this command in your terminal:"
+        echo "      sudo npm install -g svgo"
+        echo ""
+        missing_deps=1
+    fi
+
+    if [ $missing_deps -eq 1 ]; then
+        echo "⚠️  Please install the missing dependencies and try again."
+        exit 1
+    fi
+}
+
+# Function to show usage
+usage() {
+    echo "Usage: $0 <path> [path...]"
+    echo "Example: $0 ./assets/icons ./header.svg"
+    exit 1
+}
+
+# Function to prompt user for mode
+get_user_mode() {
+    echo "----------------------------------------" >&2
+    echo "🤔 Choose optimization mode:" >&2
+    echo "   1) Overwrite original file(s)" >&2
+    echo "   2) Create new file(s) with suffix '-optimized'" >&2
+    echo "----------------------------------------" >&2
+    
+    while true; do
+        # read -p outputs to stderr by default in bash, but explicit is good
+        read -r -p "Enter choice [1/2]: " choice
+        case "$choice" in
+            1) echo "overwrite"; return ;;
+            2) echo "suffix"; return ;;
+            *) echo "❌ Invalid choice. Please enter 1 or 2." >&2 ;;
+        esac
+    done
+}
+
+# Function to optimize a single file
+optimize_file() {
+    local input_file="$1"
+    local mode="$2"
+    local output_file=""
+
+    if [ "$mode" == "suffix" ]; then
+        # Check if file already ends with -optimized.svg to avoid double suffix
+        if [[ "$input_file" == *"-optimized.svg" ]]; then
+             echo "⚠️  Skipping '$input_file' (already looks optimized)"
+             return
+        fi
+        
+        # Replace .svg with -optimized.svg
+        # Ensure we match the extension case-insensitively if needed, but simple replacement for now
+        output_file="${input_file%.svg}-optimized.svg"
+        echo "🔧 Optimizing: $input_file -> $output_file"
+        svgo --config="$TEMP_CONFIG" --input="$input_file" --output="$output_file"
+    else
+        # Overwrite mode
+        echo "🔧 Optimizing (overwrite): $input_file"
+        svgo --config="$TEMP_CONFIG" --input="$input_file"
+    fi
+}
+
+# --- Main Logic ---
+main() {
+    # Always check dependencies first
+    check_deps
+
+    if [ $# -eq 0 ]; then
+        usage
+    fi
+
+    # Get user preference once for all files
+    local mode
+    mode=$(get_user_mode)
+    echo "✅ Mode selected: $mode"
+    echo ""
+
+    # Process all provided arguments
+    for input_path in "$@"; do
+        if [ ! -e "$input_path" ]; then
+            echo "❌ Error: Invalid path '$input_path' (skipping)"
+            continue
+        fi
+
+        if [ -f "$input_path" ]; then
+            optimize_file "$input_path" "$mode"
+        elif [ -d "$input_path" ]; then
+            echo "📂 Processing directory: $input_path"
+            
+            # Find all .svg files
+            # Using while read loop to handle filenames with spaces correctly
+            find "$input_path" -type f -name "*.svg" | while read -r file; do
+                optimize_file "$file" "$mode"
+            done
+        else
+            echo "❌ Error: '$input_path' is not a file or directory (skipping)"
+        fi
+    done
+
+    echo ""
+    echo "🎉 Optimization complete!"
+}
+
+main "$@"
